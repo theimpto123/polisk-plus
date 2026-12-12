@@ -24,7 +24,7 @@ namespace PolishTool
         TextBox hotkeyBox; Label hotkeyHint; ComboBox modelBox, effortBox, defaultStyleBox; NumericUpDown timeoutBox; CheckBox byAppBox, startupBox;
         // AI provider tab
         TabControl tabs; TabPage providerPage;
-        ComboBox providerBox; Label providerInfo, keyStatus, testResult, modelHint; TextBox keyBox, baseUrlBox; LinkLabel keyLink; Button loadModelsBtn, testBtn;
+        ComboBox providerBox; Label providerInfo, keyStatus, testResult, modelHint; TextBox keyBox, baseUrlBox; LinkLabel keyLink; Button loadModelsBtn, testBtn, signInBtn;
         Control[] effortRow, keyRow, baseUrlRow;
         readonly Dictionary<string, string> modelByProvider = new Dictionary<string, string>();
         readonly Dictionary<string, string> typedKeys = new Dictionary<string, string>();   // plain text, in memory only until Save encrypts them
@@ -371,9 +371,16 @@ namespace PolishTool
             timeoutBox.ValueChanged += delegate { MarkDirty(); };
             Row(t, "Timeout (seconds)", timeoutBox, "How long to wait for an answer. 60 is plenty; raise it for very long texts.");
 
+            FlowLayoutPanel tp = new FlowLayoutPanel();
+            tp.AutoSize = true;
+            tp.WrapContents = false;
+            tp.Margin = new Padding(0);
             testBtn = Btn("Test connection", 150);
             testBtn.Click += delegate { RunTest(); };
-            testResult = (Label)Row(t, "", testBtn, TestHint)[2];
+            signInBtn = Btn("Sign in to Claude", 150);
+            signInBtn.Click += delegate { SignInToClaude(); };
+            tp.Controls.AddRange(new Control[] { testBtn, signInBtn });
+            testResult = (Label)Row(t, "", tp, TestHint)[2];
 
             Label privacy = Hint(
                 "Your text is sent to the AI provider you choose here, under your own account and its terms. " + App.AppName + " keeps no copy and logs errors only.\n" +
@@ -444,6 +451,7 @@ namespace PolishTool
             ShowRow(keyRow, p.IsApi);
             ShowRow(baseUrlRow, p.Id == Providers.Custom);
             loadModelsBtn.Visible = p.IsApi;
+            signInBtn.Visible = !p.IsApi;
             keyLink.Visible = p.KeyUrl.Length > 0;
             modelHint.ForeColor = Theme.Muted;
             if (p.Id == Providers.Claude)
@@ -598,6 +606,34 @@ namespace PolishTool
             if (!started) { testJob = null; SetTest(p.IsApi ? FirstLine(err) : err, Theme.Error); return; }
             testBtn.Text = "Stop";
             SetTest("Testing " + p.Short + " (" + c.ActiveModel + ")...", Theme.Muted);
+        }
+
+        // The claude.exe on the Advanced tab, or the one PolisK+ found if that box is empty or wrong.
+        string ClaudeExeForUi()
+        {
+            string exe = claudeBox.Text.Trim();
+            return File.Exists(exe) ? exe : app.Cfg.ClaudePath;
+        }
+
+        // Sign the Claude CLI in, then test again once the sign-in window closes.
+        void SignInToClaude()
+        {
+            string err;
+            bool ok = App.StartClaudeLogin(ClaudeExeForUi(), delegate
+            {
+                try
+                {
+                    if (!IsDisposed) BeginInvoke(new Action(delegate
+                    {
+                        signInBtn.Enabled = true;
+                        if (CurrentProvider.Id == Providers.Claude && (testJob == null || testJob.Done)) RunTest();
+                    }));
+                }
+                catch (InvalidOperationException) { }
+            }, out err);
+            if (!ok) { SetTest(err, Theme.Error); return; }
+            signInBtn.Enabled = false;
+            SetTest("Sign in with your Claude account in the browser window that opened. The test runs again when the sign-in window closes.", Theme.Navy);
         }
 
         // Suggestions while typing (not a list to scroll): any other language name is accepted too.
@@ -1093,8 +1129,13 @@ namespace PolishTool
             {
                 string exe = claudeBox.Text.Trim();
                 if (!File.Exists(exe)) { claudeStatus.Text = "claude.exe not found at that path."; return; }
-                Process.Start("powershell.exe", "-NoProfile -NoExit -Command \"& '" + exe.Replace("'", "''") + "' auth login\"");
-                claudeStatus.Text = "Finish the sign-in in the browser / console window, then click Check.";
+                string err;
+                if (!App.StartClaudeLogin(exe, delegate
+                {
+                    try { if (!IsDisposed) BeginInvoke(new Action(delegate { CheckClaude(); })); }
+                    catch (InvalidOperationException) { }
+                }, out err)) { claudeStatus.Text = err; return; }
+                claudeStatus.Text = "Sign in with your Claude account in the browser window that opened. The status updates when the sign-in window closes.";
             };
             Row(t, "Claude Code CLI", cl, "Only used when the AI provider is Claude. Leave as found by Setup. If you update or reinstall Claude, " + App.AppName + " finds claude.exe again automatically.");
             claudeStatus = Hint("");

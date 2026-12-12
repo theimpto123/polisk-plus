@@ -662,7 +662,8 @@ namespace PolishTool
         readonly IntPtr sourceHwnd;
         readonly TextBox txt;
         readonly Label status;
-        readonly Button bCopy, bReplace, bClose, bCancel, bRetry;
+        readonly Button bCopy, bReplace, bClose, bCancel, bRetry, bSignIn;
+        bool authError;   // the last error was the Claude CLI's sign-in
         readonly System.Windows.Forms.Timer tick;
         readonly Stopwatch sw = new Stopwatch();
         readonly ComboBox styleBox;
@@ -738,7 +739,8 @@ namespace PolishTool
             bCopy = MakeButton("Copy");
             bCancel = MakeButton("Cancel");
             bRetry = MakeButton("Retry");
-            bar.Controls.AddRange(new Control[] { bClose, bReplace, bCopy, bRetry, bCancel });
+            bSignIn = MakeButton("Sign in to Claude");
+            bar.Controls.AddRange(new Control[] { bClose, bReplace, bCopy, bRetry, bSignIn, bCancel });
 
             Panel pad = new Panel();
             pad.Dock = DockStyle.Fill;
@@ -816,7 +818,8 @@ namespace PolishTool
             bClose.Click += delegate { Close(); };
             bCancel.Click += delegate { CancelJob(); Close(); };
             bRetry.Click += delegate { Start(input); };
-            Theme.Apply(this, bCopy, bRetry);
+            bSignIn.Click += delegate { SignIn(); };
+            Theme.Apply(this, bCopy, bRetry, bSignIn);
 
             tick = new System.Windows.Forms.Timer();
             tick.Interval = 250;
@@ -875,6 +878,8 @@ namespace PolishTool
             bCopy.Visible = bReplace.Visible = result;
             bCancel.Visible = busy;
             bRetry.Visible = error && !string.IsNullOrEmpty(input);
+            bSignIn.Visible = error && authError;
+            bSignIn.Enabled = true;
             bClose.Visible = !busy;
             txt.ReadOnly = !result;
             txt.ForeColor = result ? Theme.Text : Theme.Muted;
@@ -891,11 +896,42 @@ namespace PolishTool
 
         public void ShowError(string message)
         {
+            ShowError(message, false);
+        }
+
+        void ShowError(string message, bool auth)
+        {
+            authError = auth;
             SetMode("error");
-            status.Text = "Error";
+            status.Text = auth ? "Claude needs you to sign in again" : "Error";
             txt.Text = message;
             txt.Select(0, 0);
-            if (bRetry.Visible) bRetry.Focus(); else bClose.Focus();
+            if (bSignIn.Visible) bSignIn.Focus(); else if (bRetry.Visible) bRetry.Focus(); else bClose.Focus();
+        }
+
+        // Sign the Claude CLI in without leaving the popup; polish again once the sign-in window closes.
+        void SignIn()
+        {
+            string err;
+            bool ok = App.StartClaudeLogin(app.Cfg.ClaudePath, delegate
+            {
+                try
+                {
+                    if (!IsDisposed) BeginInvoke(new Action(delegate
+                    {
+                        if (IsDisposed || Busy) return;
+                        TopMost = true;
+                        ShowAndFocus();
+                        if (!string.IsNullOrEmpty(input)) Start(input); else bSignIn.Enabled = true;
+                    }));
+                }
+                catch (InvalidOperationException) { }
+            }, out err);
+            if (!ok) { ShowError(err); return; }
+            TopMost = false;   // keep the popup from covering the browser sign-in page
+            bSignIn.Enabled = false;
+            status.ForeColor = Theme.Navy;
+            status.Text = "Sign in in the browser. " + App.AppName + " tries again when the sign-in window closes.";
         }
 
         public void Start(string text)
@@ -931,7 +967,7 @@ namespace PolishTool
             string secs = (j.ElapsedMs / 1000.0).ToString("0.0") + "s";
             string output = App.CleanOutput(j.Output, input);
             string failure = App.FailureMessage(j, app.Cfg, output);
-            if (failure != null) { ShowError(failure); return; }
+            if (failure != null) { ShowError(failure, App.IsAuthFailure(j)); return; }
             SetMode("result");
             status.Text = "Done in " + secs + "  -  Ctrl+Enter = Copy, Esc = Close, Ctrl+1..9 = style" + (langBox != null ? ", Alt+1.." + languages.Count + " = language" : "");
             txt.Text = output;
@@ -985,7 +1021,7 @@ namespace PolishTool
     // ------------------------------------------------------------------ App
     public class App : ApplicationContext
     {
-        public const string Version = "1.3.3";
+        public const string Version = "1.3.4";
         // Display name. Internal ids (folders, mutex, event, namespace) keep "Polish" so upgrades keep working.
         public const string AppName = "PolisK+";
         public const string SettingsEventName = "Local\\PolishTool.ShowSettings";
@@ -1435,8 +1471,10 @@ namespace PolishTool
             string detail = (j.Error + "\n" + j.Output).Trim();
             if (detail.Length > 600) detail = detail.Substring(0, 600) + "...";
             Log.Error("Claude failed: exit=" + j.ExitCode + " stderrLen=" + j.Error.Length + " stdoutLen=" + j.Output.Length);
-            if (detail.IndexOf("not logged in", StringComparison.OrdinalIgnoreCase) >= 0 || detail.IndexOf("/login", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "The Claude Code CLI is not signed in.\r\n\r\nOpen " + AppName + " Settings > Advanced > Sign in..., then Check.\r\nNo Claude plan? Pick another AI in Settings > AI provider.";
+            if (IsAuthFailure(j))
+                return "Claude Code is not signed in, or its sign-in has expired (it is separate from the Claude app's own sign-in).\r\n\r\n" +
+                    "Click \"Sign in to Claude\", sign in with your Claude account in the browser that opens, and " + AppName + " tries again.\r\n" +
+                    "No Claude plan? Pick another AI in Settings > AI provider.";
             if (detail.Length > 0) return "Claude failed (exit code " + j.ExitCode + ").\r\n\r\n" + detail.Replace("\r\n", "\n").Replace("\n", "\r\n");
             if (j.ExitCode == 0) return "Claude returned an empty answer.";
             return "Claude failed (exit code " + j.ExitCode + ").";
@@ -1503,6 +1541,59 @@ namespace PolishTool
             psi.EnvironmentVariables["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
             psi.EnvironmentVariables["DISABLE_AUTOUPDATER"] = "1";
             return psi;
+        }
+
+        // The Claude CLI's own sign-in is missing or expired. Only meaningful for a failed run.
+        internal static bool IsAuthFailure(ClaudeJob j)
+        {
+            if (j == null || j.IsHttp || j.TimedOut) return false;
+            return Regex.IsMatch(j.Error + "\n" + j.Output,
+                @"not logged in|/login|auth login|failed to authenticate|oauth token (has )?expired|invalid api key|please run .{0,20}login|setup-token",
+                RegexOptions.IgnoreCase);
+        }
+
+        // Opens a console window running "claude auth login"; the CLI opens the browser for the sign-in.
+        // The window closes by itself after a successful sign-in; onExit then runs (on a worker thread).
+        internal static bool StartClaudeLogin(string exe, Action onExit, out string err)
+        {
+            err = null;
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            {
+                err = "claude.exe not found" + (string.IsNullOrEmpty(exe) ? "." : ": " + exe) + "\r\nSet it in Settings > Advanced, or pick another AI in Settings > AI provider.";
+                return false;
+            }
+            string q = "'" + exe.Replace("'", "''") + "'";
+            string run = exe.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ? "& node " + q : "& " + q;
+            string script =
+                "$host.UI.RawUI.WindowTitle = '" + AppName + " - Sign in to Claude'; " +
+                "Write-Host 'Sign in to Claude in the browser window that opens.'; Write-Host ''; " +
+                run + " auth login; " +
+                "if ($LASTEXITCODE -eq 0) { Write-Host ''; Write-Host 'Signed in. This window closes in 3 seconds.'; Start-Sleep -Seconds 3 } " +
+                "else { Write-Host ''; Read-Host 'The sign-in did not finish. Press Enter to close' }";
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command " + QuoteArg(script));
+                psi.UseShellExecute = false;   // a GUI parent gives the console app its own window
+                List<string> drop = new List<string>();
+                foreach (string k in psi.EnvironmentVariables.Keys)
+                {
+                    string u = k.ToUpperInvariant();
+                    if ((u.StartsWith("CLAUDE") && u != "CLAUDE_CONFIG_DIR") || u == "CLAUDECODE") drop.Add(k);
+                }
+                foreach (string k in drop) psi.EnvironmentVariables.Remove(k);
+                Process p = new Process();
+                p.StartInfo = psi;
+                p.EnableRaisingEvents = true;
+                if (onExit != null) p.Exited += delegate { try { onExit(); } catch (Exception ex) { Log.Error("After sign-in: " + ex.GetType().Name); } };
+                p.Start();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Could not start Claude sign-in: " + ex.GetType().Name);
+                err = "Could not open the sign-in window: " + ex.Message;
+                return false;
+            }
         }
 
         // Windows command-line quoting (CommandLineToArgvW rules).

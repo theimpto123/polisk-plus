@@ -112,6 +112,7 @@ There's no installer and no .exe. `polish.ps1` compiles a small C# app in memory
 - Windows only.
 - Some locked-down work laptops block PowerShell from compiling code (Constrained Language Mode). Setup checks for this and tells you.
 - Every request uses a little of your Claude plan's quota, or a small amount of API credit.
+- The Claude Code CLI has its own sign-in, separate from the Claude app, and it expires now and then. When it does, the popup shows a **Sign in to Claude** button. Sign in in the browser and PolisK+ tries again by itself.
 - I use it with Claude every day. The OpenAI, Gemini and "Other" options follow those services' public APIs and are tested against a local stand-in, not yet against every real account type. If one misbehaves for you, please open an issue.
 
 ## Uninstall

@@ -174,7 +174,7 @@ Start Menu > PolisK+ > **Uninstall PolisK+** (hoặc chạy `Uninstall.cmd` tron
 | Hiện tượng | Cách xử lý |
 |---|---|
 | "Nothing selected" | Bôi đen lại rồi nhấn hotkey. App chậm thì tăng **Copy wait** (Settings > Advanced) |
-| "Not signed in" (Claude) | Settings > Advanced > **Sign in...**, đăng nhập trên trình duyệt, rồi bấm **Check** |
+| "Claude needs you to sign in again" / "Failed to authenticate" (Claude) | Đăng nhập của Claude Code CLI đã hết hạn (tách riêng với app Claude). Bấm **Sign in to Claude** ngay trên popup (hoặc Settings > AI provider), đăng nhập trên trình duyệt; cửa sổ đăng nhập tự đóng và PolisK+ tự thử lại |
 | "rejected the API key" | Key sai hoặc đã bị thu hồi. Settings > AI provider > dán lại key, **Test connection**, Save |
 | "model ... was not found" | Tên model không còn dùng được. Settings > AI provider > **Load models**, chọn model khác, Save |
 | "rate limit or quota is reached" | Tài khoản API hết hạn mức hoặc chưa bật thanh toán. Kiểm tra trên trang của nhà cung cấp |
